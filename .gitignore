@@ -1,0 +1,37 @@
+# ---- PyInstaller 构建缓存 ----
+build*/
+*.spec
+
+# ---- 旧版本回退目录 ----
+dist_old/
+
+# ---- 二进制产物走 GitHub Releases，不进仓库（体积大，git 推送极慢）----
+/dist/
+/bin/
+
+# ---- 运行时产生的本地文件（含服务器地址 / 账号密码，绝不入库）----
+*.log
+*.cfg
+users.json
+src/_cred.txt
+src/_cred_run.txt
+dist/test
+
+# ---- 早期原型目录（历史脚本，含真实部署配置）----
+/local/
+/remote/
+/server/
+
+# ---- 根目录只保留 README，其余历史文档含真实部署信息不发布 ----
+/*.md
+!/README.md
+
+# ---- 开发期临时脚本 / 备份 ----
+_*
+src/_*
+src/*bak
+src/*.pyc
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
