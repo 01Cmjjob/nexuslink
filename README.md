@@ -24,15 +24,18 @@
 
 ## 一、下载
 
+到 [**Releases**](https://github.com/01Cmjjob/nexuslink/releases) 下载最新版 exe：
+
 | 文件 | 用途 |
 |---|---|
-| `dist/NexusLink.exe` | 客户端。**同一份程序**，切换「远端电脑（内网侧）」/「本机（控制侧）」两种身份 |
-| `dist/NexusLinkServer.exe` | 服务端。只管一件事：把中继服务部署到你的 Linux 服务器（SSH 一键部署 / 生成脚本） |
+| `NexusLink.exe` | 客户端。**同一份程序**，切换「远端电脑（内网侧）」/「本机（控制侧）」两种身份 |
+| `NexusLinkServer.exe` | 服务端。只管一件事：把中继服务部署到你的 Linux 服务器（SSH 一键部署 / 生成脚本） |
 
 两个 exe 都是单文件、免安装。首次运行在 exe 同目录生成 `NexusLink.cfg` / `NexusLinkServer.cfg`，删掉即恢复默认。
 
-> 需要自己打包：`bin/` 里已带 `chisel.exe`（Windows）和 `chisel_linux_amd64`（Linux），
-> 装 `pip install pyinstaller paramiko` 后执行 `build-exe.bat`。
+> 仓库里只有源码，二进制走 Releases。要自己打包：从 chisel 官方 releases 下载
+> `chisel.exe`（Windows）与 `chisel_linux_amd64`（Linux）放进 `bin/`，
+> `pip install pyinstaller paramiko`，然后运行 `build-exe.bat`。
 
 ---
 
@@ -203,12 +206,12 @@ NexusLink/
 │   ├── NexusLink.pyw          客户端（tkinter，单文件）
 │   ├── NexusLinkServer.pyw    服务端部署工具
 │   └── NexusLink.ico
-├── bin/
+├── bin/                       （自打包时放入，仓库不含二进制）
 │   ├── chisel.exe             Windows 客户端内核（打包时内嵌）
 │   └── chisel_linux_amd64     Linux 服务端内核（部署时上传）
-├── dist/
-│   ├── NexusLink.exe          已打包客户端
-│   └── NexusLinkServer.exe    已打包服务端
+├── dist/                      （打包输出，仓库不含二进制）
+│   ├── NexusLink.exe          客户端
+│   └── NexusLinkServer.exe    服务端部署工具
 ├── build-exe.bat              一键打包脚本
 └── README.md
 ```
