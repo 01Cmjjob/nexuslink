@@ -1,0 +1,19 @@
+[Unit]
+Description=NexusLink control side (pull relay ports to this host)
+Documentation=https://github.com/01Cmjjob/nexuslink
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 配置在这里改：/etc/nexuslink/ctl.conf
+ExecStart=/usr/local/bin/nexuslink-ctl -c /etc/nexuslink/ctl.conf
+Restart=always
+RestartSec=5
+# 端口多的时候 fd 不够用，这类报错就是这个值太小
+LimitNOFILE=65535
+# 只读根文件系统也放行（脚本只用 $TMPDIR 里的临时文件）
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

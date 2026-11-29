@@ -143,7 +143,103 @@ ssh -p 20002 user@127.0.0.1   # → 内网 192.168.1.10:22
 
 ---
 
-## 五、配置说明
+## 五、在 Linux 上做控制侧（不装图形界面）
+
+控制侧的全部工作就是「连中继 + 把端口拉到本机监听」，这件事 `chisel` 一条命令就能干完，
+所以 Linux 上不需要 exe，也不需要 Wine。仓库里给了现成脚本 `linux/nexuslink-ctl.sh`，
+把 Windows 客户端那一页的配置项（服务器 / 账号 / 监听地址 / 映射 / 清单）原样搬成了命令行。
+
+### 1. 装 chisel
+
+```bash
+mkdir -p ~/nexuslink && cd ~/nexuslink
+curl -fL -o chisel.gz https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_amd64.gz
+gunzip -f chisel.gz && mv chisel_1.12.0_linux_amd64 chisel && chmod +x chisel
+
+# 把脚本放在同一目录（从仓库下载）
+curl -fL -o nexuslink-ctl https://raw.githubusercontent.com/01Cmjjob/nexuslink/main/linux/nexuslink-ctl.sh
+chmod +x nexuslink-ctl
+./nexuslink-ctl -h
+```
+
+> 架构不是 x86_64（ARM 服务器、树莓派）就去 releases 页面换 `chisel_1.12.0_linux_arm64.gz`。
+
+### 2. 直接命令行跑
+
+```bash
+# 拉两个端口：中继 20001 → 本机 20001，中继 20002 → 本机 20002
+./nexuslink-ctl -s 203.0.113.10:8080 -u nexus -p '你的密码' -m 20001:20001 -m 20002:20002
+
+# 远端勾了「发布清单」→ 直接给清单端口，表里所有端口自动对齐（推荐）
+./nexuslink-ctl -s 203.0.113.10:8080 -u nexus -p '你的密码' -M 19800
+
+# 顺便把远端的 SOCKS5 也拉过来（本机 11080）
+./nexuslink-ctl -s 203.0.113.10:8080 -u nexus -p '你的密码' -M 19800 -k 11080:1080
+
+# 想让同网段其他机器也能连（相当于 Windows 版的“虚拟网卡对外”）
+./nexuslink-ctl -s 203.0.113.10:8080 -u nexus -p '你的密码' -M 19800 -b 0.0.0.0
+```
+
+参数对照 Windows 客户端：
+
+| Windows 界面 | Linux 参数 |
+|---|---|
+| 中转服务器 | `-s IP:端口`（`http://` 可省，https 要写全） |
+| 用户名 / 密码 | `-u` / `-p` |
+| 本地监听地址 | `-b`（默认 `127.0.0.1`） |
+| 中继端口 → 本地端口 | `-m 本地:中继`，可写多条 |
+| 勾选 SOCKS5 | `-k 本地:中继SOCKS端口` |
+| 【拉取远端清单】 | `-M 清单端口` |
+| 【启动】 | 直接回车 |
+
+`--dry-run` 只打印最终生成的 chisel 命令、不真连，用来核对配置最省事。
+
+### 3. 用配置文件 + systemd 常驻
+
+```bash
+sudo mkdir -p /etc/nexuslink
+sudo cp linux/ctl.conf.example /etc/nexuslink/ctl.conf
+sudo chmod 600 /etc/nexuslink/ctl.conf
+sudo vi /etc/nexuslink/ctl.conf          # 填服务器 / 账号 / map
+
+sudo install -m 755 linux/nexuslink-ctl.sh /usr/local/bin/nexuslink-ctl
+sudo install -m 644 linux/nexuslink-ctl.service /etc/systemd/system/nexuslink-ctl.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now nexuslink-ctl
+systemctl status nexuslink-ctl --no-pager
+journalctl -u nexuslink-ctl -f           # 看隧道日志
+```
+
+`/etc/nexuslink/ctl.conf` 内容（和界面一一对应）：
+
+```ini
+server=203.0.113.10:8080
+user=nexus
+pass=你的密码
+bind=127.0.0.1
+map=20001:20001
+map=20002:20002
+#socks=11080:1080
+#manifest=19800
+```
+
+> `manifest=` 和 `map=` 可以共存：脚本会先拉清单把表里的端口都加上，再补上你手写的映射，重复的本地端口自动跳过。
+
+### 4. 验证
+
+```bash
+ss -lntp | grep -E '20001|20002'         # 本机端口已在监听
+telnet 127.0.0.1 20001                   # → 内网设备 23
+ssh -p 20002 用户名@127.0.0.1            # → 内网设备 22
+curl --socks5-hostname 127.0.0.1:11080 https://ifconfig.me   # 出口是内网侧
+```
+
+和 Windows 版一样，**中继服务器上不用额外开这些设备端口**，它们只在中继本地监听，
+控制侧是通过 8080 这条隧道去取的。
+
+---
+
+## 六、配置说明
 
 客户端 `NexusLink.cfg`（INI，按身份分节，全部可在界面里改）：
 
@@ -176,7 +272,7 @@ auth_pass=密码
 
 ---
 
-## 六、常见问题
+## 七、常见问题
 
 **控制侧日志出现 `dial tcp 127.0.0.1:20001: connection refused`**
 → 中继服务器上根本没发布 20001。回到内网侧确认那一行「暴露端口」填了、并且点了【启动】；
@@ -196,9 +292,21 @@ auth_pass=密码
 → 多用户模式用 `--authfile` 热重载：点【应用用户（不断线）】只替换 users.json，已建立的连接不受影响。
 改监听端口这类操作才需要重启服务。
 
+**Linux 控制侧报 `cannot listen on 127.0.0.1:20001` / `bind: address already in use`**
+→ 本机这个端口已经被别的程序占了。把 `-m` 左边的本地端口换掉（例如 `-m 30001:20001`），
+或者 `ss -lntp | grep 20001` 看是谁。重复映射同一个本地端口时脚本会直接跳过并提示。
+
+**Linux 控制侧 `-b 0.0.0.0` 后同网段机器还是连不上**
+→ 看本机防火墙：`sudo ufw allow 20001/tcp` 或 `sudo firewall-cmd --add-port=20001/tcp --permanent && sudo firewall-cmd --reload`。
+Windows 版的“虚拟网卡”在 Linux 上等于「监听 0.0.0.0 或某块网卡的 IP」，不需要额外创建网卡。
+
+**Linux 控制侧换了服务器/端口，怎么不重装就生效**
+→ `-c` 配置文件模式下，改完 `/etc/nexuslink/ctl.conf` 执行 `sudo systemctl restart nexuslink-ctl`；
+清单模式下每次重启都会重新拉一遍远端清单，内网侧改了设备表不用动控制侧。
+
 ---
 
-## 七、文件结构
+## 八、文件结构
 
 ```
 NexusLink/
@@ -212,13 +320,17 @@ NexusLink/
 ├── dist/                      （打包输出，仓库不含二进制）
 │   ├── NexusLink.exe          客户端
 │   └── NexusLinkServer.exe    服务端部署工具
+├── linux/                     Linux 控制侧（不需要 exe）
+│   ├── nexuslink-ctl.sh       控制侧脚本：拉端口 / 拉清单 / 拉 SOCKS5
+│   ├── ctl.conf.example       配置样例
+│   └── nexuslink-ctl.service  systemd 常驻单元
 ├── build-exe.bat              一键打包脚本
 └── README.md
 ```
 
 ---
 
-## 八、安全提示
+## 九、安全提示
 
 - 中继服务器上的认证密码请用强口令，别用本文档里的示例值
 - 暴露端口不要用 22 / 3389 这类常用端口对着公网开放，用高位端口 + 认证
