@@ -1,10 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-NexusLink - 内网穿透控制台（图形版）v15
+NexusLink - 内网穿透控制台（图形版）v16
 
 两种身份（同一份程序，切换即用）：
   A 远端电脑（内网侧）：把内网设备反向挂到中继服务器，并发布一份"清单"
   B 本机（控制侧）    ：从中继把端口拉回本机；可自动读取远端清单，端口自动分配
+
+v16 变更（默认模板直接带上传文件的示例）：
+  · 「载入 MCU / DCIM」默认端口改为 23,22,21,80：多出来的 21 就是 FTP 传文件，
+    22 同时可当 SFTP/SSH 用，行名直接写「FTP传文件」「SFTP/SSH」，不用猜
+  · 模板带 21 时自动把「FTP 被动端口」填成 30000-30010（用户自己填过就不动），
+    并在日志里给出 vsftpd pasv_min_port/pasv_max_port 的对应改法与 sftp 命令
+  · 【模板设置…】多一个「FTP 被动端口」字段，两份模板各自可改
 
 v15 变更（FTP 21 / SFTP 22 传文件真正可用）：
   · FTP 是双通道协议：21 只是控制连接，列目录/传文件走的是 PASV 随机高位端口，
@@ -93,8 +100,8 @@ import tkinter as tk
 from collections import deque
 from tkinter import ttk, messagebox, filedialog
 
-APP_NAME = "NexusLink · 内网穿透控制台 v15"
-APP_VER = 15
+APP_NAME = "NexusLink · 内网穿透控制台 v16"
+APP_VER = 16
 FONT = ("Microsoft YaHei UI", 9)
 FONT_BOLD = ("Microsoft YaHei UI", 9, "bold")
 FONT_MONO = ("Consolas", 9)
@@ -284,12 +291,22 @@ VNIC_HINT = "虚拟网卡"
 VNIC_SUFFIX = 139          # 虚拟地址默认末位，如 192.168.66.139
 VNIC_PREFIX = "NexusLink"  # 独立回环网卡的别名前缀
 
-# 默认设备模板：MCU / DCIM 都是同一套串口服务器形态，端口 23 / 22 / 80
+# 默认设备模板：MCU / DCIM 都是同一套串口服务器形态
+# 23 telnet / 22 ssh（同时可当 SFTP 传文件）/ 21 ftp（传文件）/ 80 web
+# ftp_pasv 是 FTP 被动端口段：载入模板时自动填进「FTP 被动端口」，
+# 设备侧 vsftpd 的 pasv_min_port / pasv_max_port 要改成同一段。
+PRESET_PORTS = "23,22,21,80"
+PRESET_PASV = "30000-30010"
+# 模板里的行名：把「传文件」这件事直接写在名字上，省得自己猜哪个端口能传文件
+PRESET_LABEL = {21: "FTP传文件", 22: "SFTP/SSH", 23: "telnet", 80: "http", 443: "https"}
+
 DEFAULT_PRESETS = {
-    "mcu": {"name": "MCU", "host": "192.168.66.182", "ports": "23,22,80",
+    "mcu": {"name": "MCU", "host": "192.168.66.182", "ports": PRESET_PORTS,
+            "ftp_pasv": PRESET_PASV,
             "user": "qwe123", "pass": "qwe123",
             "su_user": "root", "su_pass": "qwe123"},
-    "dcim": {"name": "DCIM", "host": "192.168.66.182", "ports": "23,22,80",
+    "dcim": {"name": "DCIM", "host": "192.168.66.182", "ports": PRESET_PORTS,
+             "ftp_pasv": PRESET_PASV,
              "user": "qwe123", "pass": "qwe123",
              "su_user": "root", "su_pass": "qwe123"},
 }
@@ -1083,14 +1100,15 @@ def load_ini(path):
 
 
 def dumps_ini(sections):
-    lines = ["# NexusLink v15 配置（按身份分节，删掉本文件即恢复默认）", ""]
+    lines = ["# NexusLink v16 配置（按身份分节，删掉本文件即恢复默认）", ""]
     for name in SECTION_ORDER:
         sec = sections.get(name)
         if sec is None:
             continue
         if name.startswith("preset."):
             lines.append("[%s]" % name)
-            for k in ("name", "host", "ports", "user", "pass", "su_user", "su_pass"):
+            for k in ("name", "host", "ports", "ftp_pasv", "user", "pass",
+                      "su_user", "su_pass"):
                 if k in sec:
                     lines.append("%s=%s" % (k, sec[k]))
             lines.append("")
@@ -2698,7 +2716,7 @@ class App(tk.Tk):
 
         top = ttk.Frame(box)
         top.grid(row=0, column=0, sticky="ew", padx=8, pady=(6, 0))
-        ttk.Label(top, text="默认模板：").pack(side="left")
+        ttk.Label(top, text="默认模板（含传文件）：").pack(side="left")
         ttk.Button(top, text="载入 MCU", width=11,
                    command=lambda: self.load_preset("mcu")).pack(side="left")
         ttk.Button(top, text="载入 DCIM", width=11,
@@ -3082,7 +3100,7 @@ class App(tk.Tk):
         if not valid_ip(host):
             messagebox.showwarning("模板", "模板里的 IP 不合法：%s" % host)
             return
-        ports = [x.strip() for x in re.split(r"[,，\s]+", p.get("ports") or "23,22,80") if x.strip()]
+        ports = [x.strip() for x in re.split(r"[,，\s]+", p.get("ports") or PRESET_PORTS) if x.strip()]
         used = self.tbl_remote.used_ports()
         targets = set(r[2] for r in self.tbl_remote.data)
         rows = []
@@ -3096,7 +3114,8 @@ class App(tk.Tk):
                                        probe=bool(self._server_host()))
             used.add(exposed)
             proto = PROTO_BY_PORT.get(int(pt), pt)
-            rows.append(("%s-%s" % (p.get("name", key.upper()), proto), exposed, target,
+            label = PRESET_LABEL.get(int(pt), proto)
+            rows.append(("%s-%s" % (p.get("name", key.upper()), label), exposed, target,
                          p.get("user", ""), p.get("pass", ""), proto))
         if not rows:
             messagebox.showinfo("模板", "这些设备已经在表里了（同一 IP:端口），没有新增。\n"
@@ -3106,9 +3125,29 @@ class App(tk.Tk):
         msg = "已载入 %s 默认：%s → %s，账号 %s / 密码 %s；su %s / %s" % (
             p.get("name", key.upper()), host, "/".join(ports), p.get("user", ""),
             p.get("pass", ""), p.get("su_user", ""), p.get("su_pass", ""))
+        # 模板带 21 时，顺手把 FTP 被动端口填好（用户自己填过就不动），
+        # 否则 FTP 只能登录、列目录/传文件会卡在 421。
+        filled_pasv = ""
+        if 21 in [int(x) for x in ports if x.isdigit()] and not self.e_rpasv.get().strip():
+            filled_pasv = (p.get("ftp_pasv") or PRESET_PASV).strip()
+            if filled_pasv:
+                self.e_rpasv.insert(0, filled_pasv)
         self.lbl_preset.configure(text="已载入 %s（+%d 条）" % (p.get("name", key.upper()), added),
                                  foreground=GREEN)
         self._append(self.txt_client, "[*] " + msg)
+        for r in rows:
+            if r[5] == "ftp":
+                self._append(self.txt_client,
+                             "[*] 传文件：FTP 走 %s → %s；控制侧把【FTP 被动端口】填 %s（拉清单会自动带入）"
+                             % (r[1], r[2], filled_pasv or self.e_rpasv.get().strip() or PRESET_PASV))
+            elif r[5] == "ssh":
+                self._append(self.txt_client,
+                             "[*] 传文件：SFTP/SSH 走 %s → %s，sftp -P %s root@127.0.0.1，不用填被动端口"
+                             % (r[1], r[2], r[1]))
+        if filled_pasv:
+            self._append(self.txt_client,
+                         "[*] 已填 FTP 被动端口 %s；设备 vsftpd 里 pasv_min_port/pasv_max_port 要改成同一段"
+                         % filled_pasv)
         self._refresh_quick()
 
     def edit_presets(self):
@@ -3120,7 +3159,8 @@ class App(tk.Tk):
         win.grab_set()
 
         fields = (("name", "名称"), ("host", "IP"), ("ports", "端口（逗号分隔）"),
-                  ("user", "账号"), ("pass", "密码"), ("su_user", "su 用户"), ("su_pass", "su 密码"))
+                  ("ftp_pasv", "FTP 被动端口"), ("user", "账号"), ("pass", "密码"),
+                  ("su_user", "su 用户"), ("su_pass", "su 密码"))
         boxes = {}
         for col, key in enumerate(("mcu", "dcim")):
             lf = ttk.LabelFrame(win, text=" %s " % key.upper())
@@ -3134,6 +3174,10 @@ class App(tk.Tk):
                 e.grid(row=i, column=1, sticky="ew", padx=(0, 10), pady=4)
                 ents[k] = e
             boxes[key] = ents
+        ttk.Label(win, text="端口里写 21 就会自动发布 FTP 数据连接；"
+                            "FTP 被动端口填 起-止，与设备 vsftpd 的 pasv_min_port/max_port 一致。",
+                  foreground=GRAY).grid(row=1, column=0, columnspan=2, sticky="w",
+                                        padx=14, pady=(0, 4))
 
         def ok():
             for key, ents in boxes.items():
@@ -3144,7 +3188,7 @@ class App(tk.Tk):
             self._append(self.txt_client, "[*] 模板已保存")
 
         bf = ttk.Frame(win)
-        bf.grid(row=1, column=0, columnspan=2, sticky="e", padx=14, pady=(0, 12))
+        bf.grid(row=2, column=0, columnspan=2, sticky="e", padx=14, pady=(0, 12))
         ttk.Button(bf, text="保存", command=ok, width=9).pack(side="right")
         ttk.Button(bf, text="取消", command=win.destroy, width=9).pack(side="right", padx=6)
 
