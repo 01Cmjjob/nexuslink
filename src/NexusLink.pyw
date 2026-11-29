@@ -1,10 +1,19 @@
 # -*- coding: utf-8 -*-
 """
-NexusLink - 内网穿透控制台（图形版）v14
+NexusLink - 内网穿透控制台（图形版）v15
 
 两种身份（同一份程序，切换即用）：
   A 远端电脑（内网侧）：把内网设备反向挂到中继服务器，并发布一份"清单"
   B 本机（控制侧）    ：从中继把端口拉回本机；可自动读取远端清单，端口自动分配
+
+v15 变更（FTP 21 / SFTP 22 传文件真正可用）：
+  · FTP 是双通道协议：21 只是控制连接，列目录/传文件走的是 PASV 随机高位端口，
+    只映射 21 必然「能登录、卡住、421 Timeout」。新增「FTP 被动端口」范围
+    （例如 30000-30010）：内网侧按范围把 PASV 端口一起发布，控制侧同号拉回本机，
+    再把内网设备 FTP 的 PASV 端口范围改成同一个区间即可正常传文件
+  · 清单里带上 pasv 范围，控制侧拉清单时自动填好，不用两头抄
+  · SFTP/SSH 走 22 单端口，本来就通；④ 页【上传文件】对 FTP 行会提示 PASV 是否已配
+  · Linux 控制侧脚本同步支持 --pasv 起-止（或用 -m 30000-30010:30000-30010 范围写法）
 
 v14 变更（中转服务器不再是写死的一台）：
   · 「中转服务器 + 用户 + 密码」可以保存成多套方案（自己的 / 别人的 / 备用机），
@@ -84,8 +93,8 @@ import tkinter as tk
 from collections import deque
 from tkinter import ttk, messagebox, filedialog
 
-APP_NAME = "NexusLink · 内网穿透控制台 v14"
-APP_VER = 14
+APP_NAME = "NexusLink · 内网穿透控制台 v15"
+APP_VER = 15
 FONT = ("Microsoft YaHei UI", 9)
 FONT_BOLD = ("Microsoft YaHei UI", 9, "bold")
 FONT_MONO = ("Consolas", 9)
@@ -289,6 +298,12 @@ PROTO_BY_PORT = {21: "ftp", 22: "ssh", 23: "telnet", 80: "http", 443: "https",
                  3389: "rdp", 8080: "http"}
 
 
+def row_is_ftp(target, proto=""):
+    """这一行是不是 FTP（目标端口 21，或备注里写了 ftp）。"""
+    return (str(proto or "").strip().lower() == "ftp"
+            or str(target or "").rsplit(":", 1)[-1] == "21")
+
+
 # ---------------------------------------------------------------- 基础工具
 def app_dir():
     if getattr(sys, "frozen", False):
@@ -336,6 +351,33 @@ def norm_server(s):
     if low.startswith("http://") or low.startswith("https://"):
         return s
     return "http://" + s
+
+
+PASV_MAX_SPAN = 64
+
+
+def parse_pasv(spec):
+    """FTP 被动端口范围：'30000-30010' → (30000, 30010)。
+
+    空串、写错、跨度超过 64 个端口都返回 None（避免误填 1-65535）。
+    """
+    s = (spec or "").strip().replace(" ", "")
+    if not s:
+        return None
+    m = re.match(r"^(\d{1,5})(?:-(\d{1,5}))?$", s)
+    if not m:
+        return None
+    lo = int(m.group(1))
+    hi = int(m.group(2) or lo)
+    if not (1024 <= lo <= hi <= 65535) or hi - lo + 1 > PASV_MAX_SPAN:
+        return None
+    return lo, hi
+
+
+def pasv_ports(spec):
+    """范围 → 端口列表；不合法返回 []。"""
+    r = parse_pasv(spec)
+    return list(range(r[0], r[1] + 1)) if r else []
 
 
 def split_host_port(s, default_port=8080):
@@ -1041,7 +1083,7 @@ def load_ini(path):
 
 
 def dumps_ini(sections):
-    lines = ["# NexusLink v14 配置（按身份分节，删掉本文件即恢复默认）", ""]
+    lines = ["# NexusLink v15 配置（按身份分节，删掉本文件即恢复默认）", ""]
     for name in SECTION_ORDER:
         sec = sections.get(name)
         if sec is None:
@@ -2618,7 +2660,7 @@ class App(tk.Tk):
     # ---- 远端面板
     def _build_remote_pane(self, p):
         p.columnconfigure(0, weight=1)
-        p.rowconfigure(2, weight=1)
+        p.rowconfigure(3, weight=1)
 
         socks = ttk.Frame(p)
         socks.grid(row=0, column=0, sticky="w")
@@ -2640,8 +2682,17 @@ class App(tk.Tk):
         self.e_manifest_port.pack(side="left")
         ttk.Label(mf, text="（中继上要空着，一般不用改）", foreground=GRAY).pack(side="left")
 
+        ftpf = ttk.Frame(p)
+        ftpf.grid(row=2, column=0, sticky="w", pady=(6, 0))
+        ttk.Label(ftpf, text="FTP 被动端口").pack(side="left")
+        self.e_rpasv = ttk.Entry(ftpf, width=13, font=FONT)
+        self.e_rpasv.insert(0, "")
+        self.e_rpasv.pack(side="left", padx=(4, 6))
+        ttk.Label(ftpf, text="填 起-止（如 30000-30010）：目标 :21 的行会把这些 PASV 端口也发布出去；"
+                             "设备 FTP 的 PASV 端口范围要改成同一段", foreground=GRAY).pack(side="left")
+
         box = ttk.LabelFrame(p, text=" 内网设备清单（中继暴露端口 → 目标内网 IP:端口） ")
-        box.grid(row=2, column=0, sticky="nsew", pady=(6, 0))
+        box.grid(row=3, column=0, sticky="nsew", pady=(6, 0))
         box.columnconfigure(0, weight=1)
         box.rowconfigure(0, weight=1)
 
@@ -2679,6 +2730,12 @@ class App(tk.Tk):
         self.e_rsocks = ttk.Entry(top, width=7, font=FONT)
         self.e_rsocks.insert(0, "1080")
         self.e_rsocks.pack(side="left")
+        ttk.Label(top, text="    FTP 被动端口").pack(side="left")
+        self.e_lpasv = ttk.Entry(top, width=13, font=FONT)
+        self.e_lpasv.insert(0, "")
+        self.e_lpasv.pack(side="left")
+        ttk.Label(top, text="填 起-止，与远端一致即可传 FTP 文件（SFTP 不用填）",
+                  foreground=GRAY).pack(side="left", padx=(4, 0))
 
         bf = ttk.Frame(p)
         bf.grid(row=1, column=0, sticky="ew", pady=(6, 0))
@@ -2965,6 +3022,8 @@ class App(tk.Tk):
             used.add(self.e_socksport.get().strip())
         if self.v_manifest.get():
             used.add(self.e_manifest_port.get().strip())
+        for p_ in pasv_ports(self.e_rpasv.get()):
+            used.add(str(p_))
         return next_free_remote(host, used, 20001, probe=bool(host))
 
     def _check_remote(self, port, idx=None):
@@ -2999,6 +3058,8 @@ class App(tk.Tk):
         used |= self._active_local_ports
         if self.v_lsocks.get():
             used.add(self.e_lsocks.get().strip())
+        for p_ in pasv_ports(self.e_lpasv.get()):
+            used.add(str(p_))
         return next_free_local(self._probe_bind(bind), used, 20001)
 
     def _check_local(self, port, idx=None):
@@ -3260,8 +3321,15 @@ class App(tk.Tk):
         ftp_line = ""
         for name, lport, target, proto, user, pwd, cmd in rows:
             if proto == "ftp" or target.endswith(":21"):
-                ftp_line = ("传文件（FTP 被动模式）：选中这一行 → 点【上传文件】；"
-                            "地址 ftp://127.0.0.1:%s" % lport)
+                pv = self.e_lpasv.get().strip()
+                if parse_pasv(pv):
+                    ftp_line = ("传文件（FTP 被动 %s 已映射）：选中这一行 → 点【上传文件】；"
+                                "外部 FTP 客户端地址 127.0.0.1:%s，账号密码照填，"
+                                "必须关掉「使用 PASV 返回的 IP」" % (pv, lport))
+                else:
+                    ftp_line = ("传文件（FTP）：21 只能登录，列目录/上传还要 PASV 数据端口 —— "
+                                "到②页把「FTP 被动端口」填成设备的 PASV 范围；"
+                                "或者直接走 SFTP 22")
                 break
         self.lbl_file.configure(text="\n".join([x for x in (sftp_line, ftp_line) if x])
                                 or "表里还没有 SSH / FTP 端口；连上后这里会自动给出传文件入口。")
@@ -3331,10 +3399,17 @@ class App(tk.Tk):
         win.transient(self)
         win.resizable(False, False)
 
-        ttk.Label(win, text="走的是已经建好的隧道，文件直接落到远端设备上。\n"
-                            "这里的账号密码只用于本次上传，不会写进配置。",
-                  foreground=GRAY, justify="left").grid(row=0, column=0, columnspan=2,
-                                                       sticky="w", padx=14, pady=(12, 6))
+        desc = ("走的是已经建好的隧道，文件直接落到远端设备上。\n"
+                "这里的账号密码只用于本次上传，不会写进配置。")
+        if is_ftp:
+            pv = self.e_lpasv.get().strip()
+            if parse_pasv(pv):
+                desc += "\nFTP 被动端口 %s 已映射（远端设备的 PASV 范围要一样）。" % pv
+            else:
+                desc += ("\n注意：FTP 被动端口没填，能登录但列目录/上传会卡住（421 Timeout）；"
+                         "回②页把「FTP 被动端口」填成设备的 PASV 范围，或改用 SFTP 22。")
+        ttk.Label(win, text=desc, foreground=GRAY, justify="left").grid(
+            row=0, column=0, columnspan=2, sticky="w", padx=14, pady=(12, 6))
         ttk.Label(win, text="目标").grid(row=1, column=0, sticky="w", padx=(14, 8))
         ttk.Label(win, text="%s   （%s 127.0.0.1:%s）"
                   % (name, "FTP" if is_ftp else "SFTP", lport)).grid(row=1, column=1, sticky="w")
@@ -3681,6 +3756,22 @@ class App(tk.Tk):
                 if not port.isdigit():
                     return None, None, "暴露端口必须是数字：%s" % port
                 maps.append("R:0.0.0.0:%s:%s" % (port, target))
+            # FTP 被动模式：21 只是控制连接，列目录/传文件走 PASV 高位端口，
+            # 不一起发布就会出现「能登录、卡住、421 Timeout」。
+            pr = parse_pasv(self.e_rpasv.get())
+            if pr:
+                ftp_hosts = []
+                for _n, _p2, tgt, _u, _p3, proto in self.tbl_remote.items():
+                    if row_is_ftp(tgt, proto) and ":" in tgt:
+                        h = tgt.rsplit(":", 1)[0]
+                        if h not in ftp_hosts:
+                            ftp_hosts.append(h)
+                if not ftp_hosts:
+                    return None, None, ("填了「FTP 被动端口」，但表里没有目标 :21 的行；"
+                                        "要么加一条 FTP 设备，要么把这个框清空")
+                for h in ftp_hosts:
+                    for pp in range(pr[0], pr[1] + 1):
+                        maps.append("R:0.0.0.0:%d:%s:%d" % (pp, h, pp))
             if not maps:
                 return None, None, "至少要有一条端口映射，或勾选 SOCKS5 / 发布清单"
         else:
@@ -3697,6 +3788,12 @@ class App(tk.Tk):
             for _, lport, rport, _t, _u, _p in self.tbl_local.items():
                 for bnd in binds:
                     maps.append("%s:%s:127.0.0.1:%s" % (bnd, lport, rport))
+            # FTP 被动端口：远端发布了哪一段，这里就同号拉回哪一段
+            pr = parse_pasv(self.e_lpasv.get())
+            if pr:
+                for pp in range(pr[0], pr[1] + 1):
+                    for bnd in binds:
+                        maps.append("%s:%d:127.0.0.1:%d" % (bnd, pp, pp))
             if not maps:
                 return None, None, "至少要拉一条端口，或勾选 SOCKS5 代理"
 
@@ -3748,7 +3845,8 @@ class App(tk.Tk):
         if self.v_socks.get():
             socks = self.e_socksport.get().strip()
         return {"app": "NexusLink", "version": 6, "name": socket.gethostname(),
-                "ts": int(time.time()), "socks": socks, "subnet": net, "items": items}
+                "ts": int(time.time()), "socks": socks, "subnet": net,
+                "pasv": self.e_rpasv.get().strip(), "items": items}
 
     def pull_now(self, autostart):
         if self._pulling:
@@ -3812,6 +3910,16 @@ class App(tk.Tk):
             try:
                 self.e_rsocks.delete(0, "end")
                 self.e_rsocks.insert(0, str(data["socks"]))
+            except Exception:
+                pass
+        # 远端配了 FTP 被动端口，控制侧自动同号拉回来
+        if data.get("pasv") and parse_pasv(str(data.get("pasv"))):
+            try:
+                self.e_lpasv.delete(0, "end")
+                self.e_lpasv.insert(0, str(data["pasv"]).strip())
+                self._append(self.txt_client,
+                             "[*] 远端 FTP 被动端口 %s 已自动带入（FTP 21 可传文件）"
+                             % str(data["pasv"]).strip())
             except Exception:
                 pass
 
@@ -3920,12 +4028,24 @@ class App(tk.Tk):
             if self.v_manifest.get() and self.manifest_srv and self.manifest_srv.port:
                 self._append(self.txt_client, "[*] 清单已在 %d 发布，控制侧填 %s 即可自动取列表" %
                              (self.manifest_srv.port, self.e_manifest_port.get().strip()))
+            pv = parse_pasv(self.e_rpasv.get())
+            if pv:
+                self._append(self.txt_client,
+                             "[*] FTP 被动端口 %d-%d 一并发布（%d 条）：设备 FTP 的 PASV 范围"
+                             "要设成同一段，否则 21 能登录但列目录卡住"
+                             % (pv[0], pv[1], pv[1] - pv[0] + 1))
         else:
             self._active_local_ports = set(str(r[1]) for r in self.tbl_local.items())
             if self.v_lsocks.get():
                 self._active_local_ports.add(self.e_lsocks.get().strip())
             self._append(self.txt_client, "[*] 身份：本机 ｜ 拉回 %d 条 ｜ 监听 %s" %
                          (self.tbl_local.count(), self.resolve_bind()))
+            pv = parse_pasv(self.e_lpasv.get())
+            if pv:
+                self._active_local_ports.update(str(p_) for p_ in range(pv[0], pv[1] + 1))
+                self._append(self.txt_client,
+                             "[*] FTP 被动端口 %d-%d 同号拉回本机（%d 条）"
+                             % (pv[0], pv[1], pv[1] - pv[0] + 1))
         self.client.start(exe, base, maps)
         self._refresh_quick()
         self._schedule_probe()
@@ -4383,11 +4503,13 @@ class App(tk.Tk):
                  "socksport": self.e_socksport.get().strip(),
                  "manifest": "1" if self.v_manifest.get() else "0",
                  "manifest_port": self.e_manifest_port.get().strip(),
+                 "ftp_pasv": self.e_rpasv.get().strip(),
                  "map": [tuple(r) for r in self.tbl_remote.items()]}
         else:
             d = {"lsocks_on": "1" if self.v_lsocks.get() else "0",
                  "lsocks": self.e_lsocks.get().strip(),
                  "rsocks": self.e_rsocks.get().strip(),
+                 "ftp_pasv": self.e_lpasv.get().strip(),
                  "lbind": self.v_lbind.get().strip() or "127.0.0.1",
                  "dual": "1" if self.v_dual.get() else "0",
                  "autopull": "1" if self.v_autopull.get() else "0",
@@ -4409,15 +4531,20 @@ class App(tk.Tk):
             if d.get("manifest_port"):
                 self.e_manifest_port.delete(0, "end")
                 self.e_manifest_port.insert(0, d["manifest_port"])
+            self.e_rpasv.delete(0, "end")
+            if d.get("ftp_pasv"):
+                self.e_rpasv.insert(0, d["ftp_pasv"])
             maps = d.get("map") or []
             self.tbl_remote.set_data(maps)
         else:
             self.v_lsocks.set(d.get("lsocks_on", "1") != "0")
             for key, widget in (("lsocks", self.e_lsocks), ("rsocks", self.e_rsocks),
-                                ("mport", self.e_mpull)):
+                                ("mport", self.e_mpull), ("ftp_pasv", self.e_lpasv)):
                 if d.get(key):
                     widget.delete(0, "end")
                     widget.insert(0, d[key])
+            if not d.get("ftp_pasv"):
+                self.e_lpasv.delete(0, "end")
             self.v_lbind.set(d.get("lbind", "127.0.0.1"))
             if hasattr(self, "v_dual"):
                 self.v_dual.set(d.get("dual", "1") != "0")
